@@ -1,7 +1,11 @@
-const { serverContext } = require("./helpers/server-context");
+const { resolveAdapterServer, serverContext } = require("./helpers/server-context");
 const fs = require("fs");
 const path = require("path");
-const { resolveServer: resolveServerWithContext, managedServer } = require("../lib/server");
+const { stdioServer, managedServer } = require("../lib/server");
+const resolveServerWithContext = (context, configuredPath) => {
+  lumine.config.set(stdioServer.configuredPathKey, configuredPath);
+  return resolveAdapterServer({ stdioServer }, context);
+};
 const resolveServer = (configuredPath, managedServer = null) =>
   resolveServerWithContext(serverContext({ rootPath: __dirname, managedServer }), configuredPath);
 
@@ -18,6 +22,8 @@ const registerAdapter = () => {
 };
 
 describe("ide-sass server resolution", () => {
+  afterEach(() => lumine.config.unset(stdioServer.configuredPathKey));
+
   it("prefers the configured executable", async () => {
     const launch = await resolveServer(process.execPath);
     expect(launch.command).toBe(process.execPath);
@@ -56,6 +62,7 @@ describe("ide-sass adapter", () => {
   });
 
   afterEach(async () => {
+    lumine.config.unset(stdioServer.configuredPathKey);
     disposable.dispose();
     await lumine.packages.deactivatePackage("ide-sass");
   });
@@ -66,9 +73,11 @@ describe("ide-sass adapter", () => {
     expect(adapter.languageId).toBe("sass");
     expect(adapter.sessionScope).toBe("project-root");
     expect(adapter.settingsKeyPaths).toEqual(["ide-sass"]);
-    expect(adapter.restartKeyPaths).toEqual(["ide-sass.serverPath"]);
+    expect(adapter.stdioServer).toBe(stdioServer);
+    expect(adapter.stdioServer.configuredPathKey).toBe("ide-sass.serverPath");
+    expect(adapter.restartKeyPaths).toBeUndefined();
     expect(adapter.managedServer.packages).toEqual(["some-sass-language-server"]);
-    const launch = await adapter.resolveServer(serverContext({ rootPath: __dirname }));
+    const launch = await resolveAdapterServer(adapter, serverContext({ rootPath: __dirname }));
     expect(launch.cwd).toBe(__dirname);
     expect(launch.transport).toBe("stdio");
   });
@@ -192,16 +201,19 @@ describe("ide-sass feature contracts", () => {
 });
 
 describe("ide-sass shared server resolution", () => {
+  afterEach(() => lumine.config.unset(stdioServer.configuredPathKey));
+
   it("uses the configured server without reading an invalid managed installation", async () => {
     const getManagedServer = jasmine
       .createSpy("getManagedServer")
       .and.throwError("The managed installation is corrupt.");
     const context = serverContext({ rootPath: __dirname, getManagedServer });
-    const { resolveServer: resolveWithContext } = require("../lib/server");
-    const launch = await resolveWithContext(context, process.execPath);
+    const bundledModule = spyOn(stdioServer, "bundledModule").and.callThrough();
+    const launch = await resolveServerWithContext(context, process.execPath);
     expect(launch.command).toBe(process.execPath);
     expect(launch.version).toBeUndefined();
     expect(getManagedServer).not.toHaveBeenCalled();
+    expect(bundledModule).not.toHaveBeenCalled();
   });
 
   it("reports an invalid managed installation before considering the bundled server", async () => {
@@ -209,16 +221,16 @@ describe("ide-sass shared server resolution", () => {
       .createSpy("getManagedServer")
       .and.throwError("The managed installation is corrupt.");
     const context = serverContext({ rootPath: __dirname, getManagedServer });
-    const { resolveServer: resolveWithContext } = require("../lib/server");
-    await expectAsync(resolveWithContext(context, "")).toBeRejectedWithError(
+    const bundledModule = spyOn(stdioServer, "bundledModule").and.callThrough();
+    await expectAsync(resolveServerWithContext(context, "")).toBeRejectedWithError(
       "The managed installation is corrupt.",
     );
     expect(getManagedServer).toHaveBeenCalledOnceWith();
+    expect(bundledModule).not.toHaveBeenCalled();
   });
 
   it("preserves an unavailable selection as null", async () => {
-    const { resolveServer: resolveWithContext } = require("../lib/server");
     const resolver = { select: jasmine.createSpy("select").and.resolveTo(null) };
-    expect(await resolveWithContext({ rootPath: __dirname, resolver }, "")).toBeNull();
+    expect(await resolveServerWithContext({ rootPath: __dirname, resolver }, "")).toBeNull();
   });
 });
